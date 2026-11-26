@@ -89,7 +89,9 @@ async def test_no_answer_does_not_call_llm(client_a, tenant_a):
         await session.flush()
 
     await _events(client_a, {"kb_ids": [str(kb_id)], "query": "无关问题"})
-    assert spy.calls == 0
+    # 意图预判（v1.2 后）会先做一次轻量分类调用；空库仍不应有任何
+    # 主生成调用（无 token 流）。calls 上限 = 分类 1 次。
+    assert spy.calls <= 1
 
 
 async def test_low_score_triggers_no_answer(client_a, tenant_a):

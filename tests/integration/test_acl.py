@@ -53,10 +53,15 @@ async def test_acl_list_and_delete(client_a):
     acl_id = created.json()["id"]
 
     listed = await client_a.get(f"/api/v1/kbs/{kb['id']}/acl")
-    assert len(listed.json()) == 1
+    # 建库自动授权创建人（manage）+ 测试写入的 role:viewer=read，共 2 条
+    assert len(listed.json()) == 2
 
     assert (await client_a.delete(f"/api/v1/kbs/{kb['id']}/acl/{acl_id}")).status_code == 204
-    assert (await client_a.get(f"/api/v1/kbs/{kb['id']}/acl")).json() == []
+    remaining = (await client_a.get(f"/api/v1/kbs/{kb['id']}/acl")).json()
+    # 只剩创建人 manage 条目（建库自动授权，不可通过此接口误删判断残留）
+    assert len(remaining) == 1
+    assert remaining[0]["subject_type"] == "user"
+    assert remaining[0]["permission"] == "manage"
 
 
 async def test_remove_member_clears_acl(client_a, editor_client_a, tenant_a):

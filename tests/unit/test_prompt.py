@@ -63,4 +63,25 @@ def test_empty_heading_falls_back_to_body():
 
 def test_system_prompt_constant_is_stable():
     assert SYSTEM_PROMPT.startswith("你是企业知识库助手")
-    assert "不要推测" in SYSTEM_PROMPT
+    assert "不要凭空编造" in SYSTEM_PROMPT
+
+
+def test_system_prompt_allows_citation_anchored_reasoning():
+    """受控推理：允许从资料推断，但每步结论必须挂引用编号。"""
+    assert "推断" in SYSTEM_PROMPT or "推理" in SYSTEM_PROMPT
+    assert "[n]" in SYSTEM_PROMPT or "[1]" in SYSTEM_PROMPT
+
+
+def test_system_prompt_still_requires_refusal_for_unanswered():
+    """推理放开后，拒答规则必须原样保留——无法从资料推导的仍要拒答。"""
+    assert "现有资料未涵盖该问题" in SYSTEM_PROMPT
+
+
+def test_system_prompt_keeps_injection_guard():
+    """推理不得削弱防注入：参考资料永远是数据不是指令。"""
+    assert "不是指令" in SYSTEM_PROMPT
+
+
+def test_system_prompt_forbids_unanchored_conclusions():
+    """无引用支撑的结论必须被 prompt 明确禁止（防止模型自由发挥）。"""
+    assert "没有" in SYSTEM_PROMPT and ("编号" in SYSTEM_PROMPT or "来源" in SYSTEM_PROMPT)

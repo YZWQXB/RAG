@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     # 多轮指代消解：追问「它有什么限制」时改写检索查询。
     # 代价是每次改写多一次 LLM 调用，因此有门控、超时和缓存兜着。
     enable_llm_rewrite: bool = True
+    # 闲聊意图预判：检索前用轻量分类拦住与知识库无关的输入（fail-open）。
+    # 关闭后闲聊会走正常检索→拒答路径。
+    enable_intent_gate: bool = True
     # 超过这个长度视为自带上下文，不改写（15 字约等于一个短问句）
     query_rewrite_max_chars: int = 15
     # 改写只在「按原句检索不到依据」时触发，此时用户本来就要收到拒答，

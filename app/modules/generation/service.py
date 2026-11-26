@@ -26,6 +26,7 @@ from app.core.security import Principal
 from app.core.tokens import count_tokens
 from app.modules.conversation import service as conversation_service
 from app.modules.generation.citations import extract_citations
+from app.modules.generation.intent import classify_query
 from app.modules.generation.prompt import build_messages, prompt_tokens
 from app.modules.iam.permissions import filter_readable_kbs
 from app.modules.quota.service import record_usage
@@ -39,6 +40,16 @@ from app.providers.llm.base import LLMError
 log = get_logger("generation")
 
 NO_ANSWER_TEXT = "现有资料未涵盖该问题，建议换个说法或补充相关文档"
+CHITCHAT_TEXT = "我是知识库助手，可以回答与知识库文档相关的问题。有什么资料需要我帮你查吗？"
+
+
+class IntentChitchatError(AppError):
+    """闲聊意图信号：在检索之前拦截，由 stream_answer 转成 chitchat SSE 事件。"""
+
+    code = "CHITCHAT"
+
+    def __init__(self) -> None:
+        super().__init__(CHITCHAT_TEXT)
 
 
 def sse(event: str, data: dict) -> str:
@@ -56,6 +67,28 @@ async def _prepare(
 
     返回值最后一项表示检索是否用了改写后的查询，供前端提示"已按 xx 检索"。
     """
+    # 意图预判最先执行：闲聊在打开任何事务之前就被拦截——
+    # 不计配额、不建会话、不检索。fail-open：分类异常一律按 kb 继续。
+    # 历史在这里取一次（仅当带着会话 id 来），供分类与后续改写共用。
+    prior_history: list[dict] = []
+    if payload.conversation_id is not None:
+        async with session_scope(tenant_id=principal.tenant_id) as session:
+            previous = await conversation_service.get_messages(
+                session, principal, payload.conversation_id
+            )
+            prior_history = [
+                {"role": item.role, "content": item.content}
+                for item in previous
+                if item.role in {"user", "assistant"}
+            ]
+
+    if settings.enable_intent_gate:
+        intent = await classify_query(
+            payload.query, llm=get_llm_provider(), history=prior_history
+        )
+        if intent.label == "chitchat":
+            raise IntentChitchatError()
+
     async with session_scope(tenant_id=principal.tenant_id) as session:
         readable = set(await filter_readable_kbs(session, principal))
         effective = [kb_id for kb_id in payload.kb_ids if kb_id in readable]
@@ -68,14 +101,7 @@ async def _prepare(
         conversation = await conversation_service.get_or_create(
             session, principal, payload.conversation_id, effective
         )
-        history: list[dict] = []
-        if payload.conversation_id is not None:
-            previous = await conversation_service.get_messages(session, principal, conversation.id)
-            history = [
-                {"role": item.role, "content": item.content}
-                for item in previous
-                if item.role in {"user", "assistant"}
-            ]
+        history = prior_history
 
         await conversation_service.add_message(
             session,
@@ -163,6 +189,12 @@ async def stream_answer(principal: Principal, payload) -> AsyncIterator[str]:
 
     try:
         conversation_id, result, history, rewritten = await _prepare(principal, payload)
+    except IntentChitchatError:
+        # 闲聊：不检索、不计配额、不落消息，礼貌引导回知识库话题
+        CHAT_OUTCOME.labels(outcome="chitchat").inc()
+        yield sse("chitchat", {"message": CHITCHAT_TEXT})
+        yield sse("done", {"message_id": None, "used_citations": []})
+        return
     except AppError as exc:
         yield sse("error", {"code": exc.code, "message": exc.message})
         return

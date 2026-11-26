@@ -32,12 +32,16 @@ async def _precheck(principal: CurrentPrincipal, payload: ChatIn) -> None:
     if not allowed:
         raise RateLimitedError(retry_after)
 
-    async with session_scope(tenant_id=principal.tenant_id) as session:
-        readable = set(await filter_readable_kbs(session, principal))
-        if not any(kb_id in readable for kb_id in payload.kb_ids):
-            raise PermissionDeniedError("没有可访问的知识库")
-        await assert_quota(session, principal.tenant_id, "queries_per_month", 1)
-        await assert_quota(session, principal.tenant_id, "llm_tokens_per_month", 1)
+    # kb_ids 为空 = 闲聊请求（意图预判在 service 内最先执行）：
+    # 跳过 KB 权限与问答配额断言——闲聊不消耗检索资源也不该计费。
+    # 空 kb_ids 的非闲聊问题会在 service._prepare 里被拒绝（fail-closed）。
+    if payload.kb_ids:
+        async with session_scope(tenant_id=principal.tenant_id) as session:
+            readable = set(await filter_readable_kbs(session, principal))
+            if not any(kb_id in readable for kb_id in payload.kb_ids):
+                raise PermissionDeniedError("没有可访问的知识库")
+            await assert_quota(session, principal.tenant_id, "queries_per_month", 1)
+            await assert_quota(session, principal.tenant_id, "llm_tokens_per_month", 1)
 
 
 @router.post("/stream")
